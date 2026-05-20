@@ -22,5 +22,9 @@ export async function GET(
   }
 
   const data = await res.json()
-  return Response.json(data)
+  return Response.json(data, {
+    headers: {
+      'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=604800',
+    },
+  })
 }
