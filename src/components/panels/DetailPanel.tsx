@@ -1,24 +1,17 @@
 'use client'
-import { useState, useEffect } from 'react'
-import { X, ExternalLink, ChevronDown, ChevronRight, Loader2, ArrowRight } from 'lucide-react'
+import { useState, useEffect, useMemo } from 'react'
+import { X, ExternalLink, ChevronDown, ChevronRight, Loader2, ArrowRight, Search, GitBranch } from 'lucide-react'
 import type { Node } from '@xyflow/react'
-import type { RegulationNodeData, LawDetail, Article } from '@/lib/types'
+import type { RegulationNodeData, LawDetail, Article, LawRelationship } from '@/lib/types'
 import { isAktif } from '@/lib/types'
-import { fetchLawDetail } from '@/lib/pasal-api'
+import { fetchLawDetail, extractPasalNumbers } from '@/lib/pasal-api'
+import { JENIS_ACCENT, relEdgeColor } from '@/lib/graph-builder'
 
 interface Props {
   node: Node | null
   onClose: () => void
   onSearch: (query: string) => void
-}
-
-const jenisAccent: Record<string, string> = {
-  UU:      '#a78bfa',
-  PP:      '#60a5fa',
-  Perpres: '#34d399',
-  Permen:  '#4ade80',
-  Perda:   '#fbbf24',
-  Lainnya: '#a8a29e',
+  onSelectRelation: (sourceNode: Node, rel: LawRelationship) => void
 }
 
 const S = {
@@ -27,7 +20,8 @@ const S = {
     right: '12px',
     top: '68px',
     bottom: '12px',
-    width: '340px',
+    width: '350px',
+    maxWidth: 'calc(100vw - 24px)',
     zIndex: 40,
     display: 'flex',
     flexDirection: 'column' as const,
@@ -79,43 +73,73 @@ const S = {
   },
 }
 
-export default function DetailPanel({ node, onClose, onSearch }: Props) {
+export default function DetailPanel({ node, onClose, onSearch, onSelectRelation }: Props) {
   const [detail, setDetail] = useState<LawDetail | null>(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
   const [expandedPasals, setExpandedPasals] = useState<Set<number>>(new Set())
 
   const data = node?.data as unknown as RegulationNodeData | undefined
+  const pasalMatchText = typeof data?.pasalMatch === 'string' ? data.pasalMatch : ''
+  const matchingNumbers = useMemo(() => extractPasalNumbers(pasalMatchText), [pasalMatchText])
+  const matchingKey = matchingNumbers.join(',')
 
   useEffect(() => {
-    if (!data?.frbrUri) return
+    if (!data?.frbrUri) {
+      setDetail(null)
+      setDetailError(null)
+      setLoadingDetail(false)
+      return
+    }
+    let cancelled = false
     setDetail(null)
     setDetailError(null)
     setExpandedPasals(new Set())
     setLoadingDetail(true)
 
-    fetchLawDetail(data.frbrUri)
-      .then(setDetail)
-      .catch((e) => setDetailError(e.message))
-      .finally(() => setLoadingDetail(false))
-  }, [data?.frbrUri])
+    const pasals = matchingKey ? matchingKey.split(',') : []
+    fetchLawDetail(data.frbrUri, pasals)
+      .then((res) => {
+        if (cancelled) return
+        setDetail(res)
+        // Auto-expand first article if loaded via MCP/REST
+        const firstArticle = res.articles?.find((a) => a.content)
+        if (firstArticle) {
+          setExpandedPasals(new Set([firstArticle.id]))
+        }
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setDetailError(e.message)
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDetail(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [data?.frbrUri, matchingKey])
 
   if (!node || !data) return null
   if (node.type !== 'regulationNode') return null
 
   const aktif = isAktif(data.status)
-  const accent = jenisAccent[data.jenis] ?? jenisAccent.Lainnya
-  const pasal1Url = data.url || detail?.url || detail?.work?.url || (data.frbrUri ? `https://pasal.id${data.frbrUri}` : 'https://pasal.id')
+  const accent = JENIS_ACCENT[data.jenis] ?? JENIS_ACCENT.Lainnya
+  const pasal1Url =
+    data.url ||
+    detail?.url ||
+    detail?.work?.url ||
+    (data.frbrUri ? `https://pasal.id${data.frbrUri}` : 'https://pasal.id')
   const sourceUrl = detail?.work?.source_url ?? detail?.source_url
 
-  const pasalMatchText = typeof data.pasalMatch === 'string' ? data.pasalMatch : ''
-  const matchingNumbers = pasalMatchText
-    ? pasalMatchText.replace(/Pasal\s*/gi, '').split(',').map((s) => s.trim()).filter(Boolean)
-    : []
+  const allArticlesWithContent = detail?.articles?.filter((a) => Boolean(a.content)) ?? []
+  const relevantArticles =
+    matchingNumbers.length > 0
+      ? allArticlesWithContent.filter((a) => matchingNumbers.includes(a.number))
+      : []
+  const displayArticles = relevantArticles.length > 0 ? relevantArticles : allArticlesWithContent
 
-  const relevantArticles = detail?.articles?.filter(
-    (a) => a.type === 'pasal' && matchingNumbers.includes(a.number) && a.content
-  ) ?? []
+  const relationships = detail?.relationships ?? []
 
   function togglePasal(id: number) {
     setExpandedPasals((prev) => {
@@ -130,9 +154,26 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
     <div style={S.panel} className="animate-fade-slide-up">
       {/* Header */}
       <div style={S.header}>
-        <span style={{ fontSize: '12px', color: '#9b9894', fontWeight: 500 }}>
-          Detail Peraturan
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <span style={{ fontSize: '12px', color: '#9b9894', fontWeight: 500 }}>
+            Detail Peraturan
+          </span>
+          {detail?.mcp_meta?.connected && (
+            <span
+              style={{
+                fontSize: '9.5px',
+                color: '#4ade80',
+                background: 'rgba(74,222,128,0.1)',
+                border: '1px solid rgba(74,222,128,0.22)',
+                borderRadius: '999px',
+                padding: '1px 6px',
+              }}
+              title="Data diperkaya melalui Pasal.id MCP"
+            >
+              MCP
+            </span>
+          )}
+        </div>
         <button
           onClick={onClose}
           className="active:scale-[0.96] transition-[color,background-color,transform] cursor-pointer"
@@ -168,11 +209,13 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
 
         {/* Metadata */}
         <div style={{ borderRadius: '8px', border: '1px solid #272624', overflow: 'hidden' }}>
-          <div style={S.metaRow}>
-            <span style={{ color: '#6b6865' }}>Tahun terbit</span>
-            <span style={{ color: '#c8c5bf', fontVariantNumeric: 'tabular-nums' }}>{data.tahun}</span>
-          </div>
-          <div style={{ ...S.metaRow, ...S.divider }}>
+          {data.tahun > 0 && (
+            <div style={S.metaRow}>
+              <span style={{ color: '#6b6865' }}>Tahun terbit</span>
+              <span style={{ color: '#c8c5bf', fontVariantNumeric: 'tabular-nums' }}>{data.tahun}</span>
+            </div>
+          )}
+          <div style={{ ...S.metaRow, ...(data.tahun > 0 ? S.divider : {}) }}>
             <span style={{ color: '#6b6865' }}>Status</span>
             <span style={{ fontSize: '11px', fontWeight: 500, color: aktif ? '#4ade80' : '#f87171' }}>
               {data.status}
@@ -185,6 +228,27 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
             </div>
           )}
         </div>
+
+        {/* Summary from MCP */}
+        {detail?.summary && (
+          <div>
+            <p style={S.sectionLabel}>Ringkasan</p>
+            <p
+              style={{
+                fontSize: '12px',
+                color: '#b4b0aa',
+                lineHeight: 1.65,
+                background: '#161514',
+                border: '1px solid #272624',
+                borderRadius: '8px',
+                padding: '10px 12px',
+              }}
+              className="text-pretty"
+            >
+              {detail.summary}
+            </p>
+          </div>
+        )}
 
         {/* Snippet */}
         {data.snippet && (
@@ -219,26 +283,26 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
           </div>
         )}
 
-        {/* Loading pasal */}
+        {/* Loading detail */}
         {loadingDetail && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px 0', color: '#6b6865', fontSize: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 0', color: '#6b6865', fontSize: '12px' }}>
             <Loader2 size={14} className="animate-spin" />
-            <span>Memuat isi pasal...</span>
+            <span>Memuat relasi &amp; isi pasal via MCP...</span>
           </div>
         )}
 
         {detailError && (
           <p style={{ fontSize: '12px', color: '#f87171' }}>
-            Gagal memuat isi pasal: {detailError}
+            Gagal memuat detail: {detailError}
           </p>
         )}
 
-        {/* Pasal accordion */}
-        {relevantArticles.length > 0 && (
+        {/* Pasal accordion (from MCP read_law/get_pasal) */}
+        {displayArticles.length > 0 && (
           <div>
             <p style={S.sectionLabel}>Isi pasal</p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              {relevantArticles.map((article) => (
+              {displayArticles.map((article) => (
                 <PasalAccordion
                   key={article.id}
                   article={article}
@@ -250,7 +314,8 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
           </div>
         )}
 
-        {relevantArticles.length === 0 && !loadingDetail && data.pasalLinks && data.pasalLinks.length > 0 && (
+        {/* Clickable Pasal links */}
+        {data.pasalLinks && data.pasalLinks.length > 0 && (
           <div>
             <p style={S.sectionLabel}>Tautan pasal relevan</p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
@@ -260,6 +325,7 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
                   href={item.url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  className="transition-[background-color,border-color]"
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -281,57 +347,97 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
           </div>
         )}
 
-        {detail && relevantArticles.length === 0 && (!data.pasalLinks || data.pasalLinks.length === 0) && !loadingDetail && pasalMatchText && (
-          <p style={{ fontSize: '12px', color: '#6b6865', fontStyle: 'italic' }}>
-            Isi pasal {pasalMatchText} tidak tersedia via REST API.
-          </p>
-        )}
-
         {/* Relationships */}
-        {detail?.relationships && detail.relationships.length > 0 && (
+        {relationships.length > 0 && (
           <div>
-            <p style={S.sectionLabel}>Relasi ({detail.relationships.length})</p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-              {detail.relationships.map((rel, i) => {
-                const relKey = rel.type.toLowerCase()
-                let relColor = '#6b6865'
-                if (relKey.includes('cabut')) relColor = '#f87171'
-                else if (relKey.includes('laksana')) relColor = '#4ade80'
-                else if (relKey.includes('ubah') || relKey.includes('rujuk')) relColor = '#60a5fa'
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+              <p style={{ ...S.sectionLabel, marginBottom: 0 }}>
+                Relasi antar regulasi ({relationships.length})
+              </p>
+              <span style={{ fontSize: '10px', color: '#6b6865', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                <GitBranch size={10} />
+                Klik untuk fokus di graph
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              {relationships.map((rel, i) => {
+                const relColor = relEdgeColor(rel.type)
 
                 return (
-                  <button
-                    key={i}
-                    onClick={() => { onSearch(rel.related_work.title); onClose() }}
-                    className="active:scale-[0.98] transition-[background-color,transform] duration-100 cursor-pointer group"
+                  <div
+                    key={`${rel.type}-${rel.related_work.frbr_uri || rel.related_work.title}-${i}`}
                     style={{
                       display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: '8px',
-                      padding: '8px 10px',
+                      alignItems: 'stretch',
                       borderRadius: '6px',
                       background: '#161514',
                       border: '1px solid #272624',
-                      textAlign: 'left',
-                      width: '100%',
+                      overflow: 'hidden',
                     }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = '#1f1e1c'; e.currentTarget.style.borderColor = '#3a3835' }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = '#161514'; e.currentTarget.style.borderColor = '#272624' }}
                   >
-                    <span style={{ fontSize: '10px', fontWeight: 500, color: relColor, flexShrink: 0, paddingTop: '2px' }}>
-                      {rel.type}
-                    </span>
-                    <span style={{ fontSize: '11px', color: '#9b9894', lineHeight: 1.4, flex: 1 }} className="text-pretty">
-                      {rel.related_work.title}
-                    </span>
-                    <ArrowRight size={11} style={{ color: '#3a3835', flexShrink: 0, marginTop: '3px', transition: 'color 0.1s' }}
-                      className="group-hover:!text-[#6b6865]"
-                    />
-                  </button>
+                    <button
+                      onClick={() => onSelectRelation(node, rel)}
+                      className="active:scale-[0.99] transition-[background-color] duration-100 cursor-pointer group"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '8px',
+                        padding: '8px 10px',
+                        background: 'transparent',
+                        border: 'none',
+                        textAlign: 'left',
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = '#1f1e1c' }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+                      title="Tambahkan & fokuskan di Knowledge Graph"
+                    >
+                      <span style={{ fontSize: '10px', fontWeight: 500, color: relColor, flexShrink: 0, paddingTop: '2px' }}>
+                        {rel.type}
+                      </span>
+                      <span style={{ fontSize: '11px', color: '#b4b0aa', lineHeight: 1.4, flex: 1 }} className="text-pretty">
+                        {rel.related_work.title}
+                      </span>
+                      <ArrowRight
+                        size={11}
+                        style={{ color: '#4a4845', flexShrink: 0, marginTop: '3px' }}
+                      />
+                    </button>
+                    <button
+                      onClick={() => { onSearch(rel.related_work.title); onClose() }}
+                      className="cursor-pointer transition-[color,background-color]"
+                      style={{
+                        padding: '0 8px',
+                        background: 'transparent',
+                        border: 'none',
+                        borderLeft: '1px solid #242220',
+                        color: '#5a5753',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = '#1f1e1c'; e.currentTarget.style.color = '#c8c5bf' }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = '#5a5753' }}
+                      title="Jadikan topik pencarian baru"
+                      aria-label="Jadikan topik pencarian baru"
+                    >
+                      <Search size={11} />
+                    </button>
+                  </div>
                 )
               })}
             </div>
           </div>
+        )}
+
+        {detail && !loadingDetail && relationships.length === 0 && (
+          <p style={{ fontSize: '11.5px', color: '#6b6865', fontStyle: 'italic', lineHeight: 1.5 }}>
+            {detail.mcp_meta?.connected
+              ? 'Belum ada relasi antar regulasi yang tercatat untuk peraturan ini.'
+              : `Relasi belum termuat${detail.mcp_meta?.error ? ` (${detail.mcp_meta.error})` : ''}.`}
+          </p>
         )}
       </div>
 
@@ -423,7 +529,7 @@ function PasalAccordion({
         onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#1f1e1c' }}
         onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'none' }}
       >
-        <span>Pasal {article.number}</span>
+        <span>{article.heading || `Pasal ${article.number}`}</span>
         {expanded
           ? <ChevronDown size={13} style={{ color: '#6b6865', flexShrink: 0 }} />
           : <ChevronRight size={13} style={{ color: '#6b6865', flexShrink: 0 }} />

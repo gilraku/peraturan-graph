@@ -1,20 +1,39 @@
 'use client'
-import { useState, useCallback, useEffect, useMemo } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import dynamic from 'next/dynamic'
-import type { Node, Edge, NodeMouseHandler } from '@xyflow/react'
-import { AlertCircle, ArrowLeft } from 'lucide-react'
+import {
+  applyNodeChanges,
+  type Node,
+  type Edge,
+  type NodeMouseHandler,
+  type OnNodesChange,
+} from '@xyflow/react'
+import { AlertCircle, ArrowLeft, GitFork, Network, RotateCcw, ShieldCheck } from 'lucide-react'
 import SearchBar from '@/components/SearchBar'
 import DetailPanel from '@/components/panels/DetailPanel'
-import { searchPeraturan, fetchLawDetail } from '@/lib/pasal-api'
-import { buildGraph, buildChildNodes } from '@/lib/graph-builder'
-import type { RegulationNodeData } from '@/lib/types'
+import { searchPeraturan, fetchLawDetail, extractPasalNumbers } from '@/lib/pasal-api'
+import {
+  buildGraph,
+  mergeRelationshipsIntoGraph,
+  applyLayoutMode,
+  HIERARCHY_ORDER,
+  HIERARCHY_LABELS,
+  JENIS_ACCENT,
+  REL_LEGEND,
+} from '@/lib/graph-builder'
+import {
+  isAktif,
+  type JenisPeraturan,
+  type LayoutMode,
+  type LawRelationship,
+  type RegulationNodeData,
+} from '@/lib/types'
 
 const RegulationGraph = dynamic(() => import('@/components/RegulationGraph'), {
   ssr: false,
   loading: () => <GraphSkeleton />,
 })
 
-// Progress steps to show in the premium loader
 const LOADING_STEPS = [
   'Menghubungkan ke pangkalan data hukum...',
   'Mengambil pasal dan ayat yang relevan...',
@@ -26,21 +45,43 @@ const LOADING_STEPS = [
 export default function Home() {
   const [nodes, setNodes] = useState<Node[]>([])
   const [edges, setEdges] = useState<Edge[]>([])
-  const [selectedNode, setSelectedNode] = useState<Node | null>(null)
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [currentQuery, setCurrentQuery] = useState('')
   const [resultCount, setResultCount] = useState<number | null>(null)
   const [loadingStepIndex, setLoadingStepIndex] = useState(0)
 
-  // Expansion state
-  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null)
-  const [expandingNodeId, setExpandingNodeId] = useState<string | null>(null)
-  const [childNodes, setChildNodes] = useState<Node[]>([])
-  const [childEdges, setChildEdges] = useState<Edge[]>([])
+  // Multi-level expansion & layout state
+  const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(new Set())
+  const [expandingNodeIds, setExpandingNodeIds] = useState<Set<string>>(new Set())
+  const [relationCounts, setRelationCounts] = useState<Map<string, number>>(new Map())
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('radial')
+  const [hiddenJenis, setHiddenJenis] = useState<Set<JenisPeraturan>>(new Set())
+  const [onlyActive, setOnlyActive] = useState(false)
   const [fitViewTrigger, setFitViewTrigger] = useState(0)
+  const [focusNodeId, setFocusNodeId] = useState<string | null>(null)
+  const [focusTrigger, setFocusTrigger] = useState(0)
 
-  // Rotate loading step messages for premium UX
+  // Keep refs for latest graph snapshot, base search snapshot, and radial positions
+  const nodesRef = useRef<Node[]>([])
+  const edgesRef = useRef<Edge[]>([])
+  const baseGraphRef = useRef<{ nodes: Node[]; edges: Edge[] }>({ nodes: [], edges: [] })
+  const radialPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map())
+  const layoutModeRef = useRef<LayoutMode>('radial')
+
+  useEffect(() => {
+    nodesRef.current = nodes
+  }, [nodes])
+
+  useEffect(() => {
+    edgesRef.current = edges
+  }, [edges])
+
+  useEffect(() => {
+    layoutModeRef.current = layoutMode
+  }, [layoutMode])
+
   useEffect(() => {
     let timer: NodeJS.Timeout
     if (isLoading) {
@@ -53,32 +94,39 @@ export default function Home() {
     return () => clearInterval(timer)
   }, [isLoading])
 
-  const collapseExpansion = useCallback(() => {
-    setExpandedNodeId(null)
-    setExpandingNodeId(null)
-    setChildNodes([])
-    setChildEdges([])
-  }, [])
-
   const handleSearch = useCallback(async (query: string) => {
     setIsLoading(true)
     setError(null)
-    setSelectedNode(null)
+    setSelectedNodeId(null)
     setCurrentQuery(query)
-    collapseExpansion()
+    setExpandedNodeIds(new Set())
+    setExpandingNodeIds(new Set())
+    setRelationCounts(new Map())
+    setHiddenJenis(new Set())
+    setOnlyActive(false)
+    setFocusNodeId(null)
 
     try {
       const result = await searchPeraturan(query)
       if (!result.results || result.results.length === 0) {
         setNodes([])
         setEdges([])
+        baseGraphRef.current = { nodes: [], edges: [] }
+        radialPositionsRef.current = new Map()
         setResultCount(0)
         return
       }
-      const { nodes: n, edges: e } = buildGraph(result.results, query)
-      setNodes(n)
-      setEdges(e)
+      const { nodes: radialNodes, edges: baseEdges } = buildGraph(result.results, query)
+      const posMap = new Map<string, { x: number; y: number }>()
+      radialNodes.forEach((n) => posMap.set(n.id, { ...n.position }))
+      radialPositionsRef.current = posMap
+      baseGraphRef.current = { nodes: radialNodes, edges: baseEdges }
+
+      const positioned = applyLayoutMode(radialNodes, layoutModeRef.current, posMap)
+      setNodes(positioned)
+      setEdges(baseEdges)
       setResultCount(result.total)
+      setFitViewTrigger((v) => v + 1)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Terjadi kesalahan pengambilan data')
       setNodes([])
@@ -87,76 +135,274 @@ export default function Home() {
     } finally {
       setIsLoading(false)
     }
-  }, [collapseExpansion])
+  }, [])
 
-  const handleNodeClick = useCallback<NodeMouseHandler>(async (_, node) => {
-    if (node.type !== 'regulationNode') return
-    const data = node.data as unknown as RegulationNodeData
+  const mergeAndCommitRelationships = useCallback(
+    (parentNode: Node, relationships: LawRelationship[], maxNew = 10): string[] => {
+      const currentNodes = nodesRef.current
+      const currentEdges = edgesRef.current
+      const { newNodes, newEdges, targetNodeIds } = mergeRelationshipsIntoGraph(
+        currentNodes,
+        currentEdges,
+        parentNode,
+        relationships,
+        maxNew
+      )
 
-    // Child nodes: only open DetailPanel, no further expansion
-    if (data.isChild) {
-      setSelectedNode((prev) => (prev?.id === node.id ? null : node))
-      return
-    }
-
-    // Toggle DetailPanel
-    setSelectedNode((prev) => (prev?.id === node.id ? null : node))
-
-    // Same node → collapse
-    if (expandedNodeId === node.id) {
-      collapseExpansion()
-      return
-    }
-
-    if (!data.frbrUri) return
-
-    // New node → collapse previous, expand this one
-    collapseExpansion()
-    setExpandedNodeId(node.id)
-    setExpandingNodeId(node.id)
-
-    try {
-      const detail = await fetchLawDetail(data.frbrUri)
-      if (detail.relationships?.length) {
-        const { nodes: cn, edges: ce } = buildChildNodes(node, detail.relationships)
-        setChildNodes(cn)
-        setChildEdges(ce)
-        setFitViewTrigger((v) => v + 1)
+      if (newNodes.length === 0 && newEdges.length === 0) {
+        return targetNodeIds
       }
-    } catch {
-      // expansion fails silently; DetailPanel shows its own error
-    } finally {
-      setExpandingNodeId(null)
-    }
-  }, [expandedNodeId, collapseExpansion])
 
-  // Merge base graph with any expanded children, marking the expanded node
-  const allNodes = useMemo(() => {
-    const base = nodes.map((n) => {
-      const extra: Record<string, unknown> = {}
-      if (n.id === expandedNodeId) extra.isExpanded = true
-      if (n.id === expandingNodeId) extra.isExpanding = true
-      if (n.id === selectedNode?.id) extra.isSelected = true
-      return Object.keys(extra).length ? { ...n, data: { ...n.data, ...extra } } : n
+      newNodes.forEach((n) => {
+        radialPositionsRef.current.set(n.id, { ...n.position })
+      })
+
+      const combinedNodes = [...currentNodes, ...newNodes]
+      const nextNodes =
+        layoutModeRef.current === 'hierarchy'
+          ? applyLayoutMode(combinedNodes, 'hierarchy', radialPositionsRef.current)
+          : combinedNodes
+      const nextEdges = [...currentEdges, ...newEdges]
+
+      nodesRef.current = nextNodes
+      edgesRef.current = nextEdges
+      setNodes(nextNodes)
+      setEdges(nextEdges)
+      return targetNodeIds
+    },
+    []
+  )
+
+  const handleNodeClick = useCallback<NodeMouseHandler>(
+    async (_, node) => {
+      if (node.type !== 'regulationNode') return
+      const data = node.data as unknown as RegulationNodeData
+
+      setSelectedNodeId((prev) => (prev === node.id ? null : node.id))
+
+      if (!data.frbrUri || expandedNodeIds.has(node.id) || expandingNodeIds.has(node.id)) {
+        return
+      }
+
+      setExpandingNodeIds((prev) => {
+        const next = new Set(prev)
+        next.add(node.id)
+        return next
+      })
+
+      try {
+        const pasals = extractPasalNumbers(data.pasalMatch)
+        const detail = await fetchLawDetail(data.frbrUri, pasals)
+        const rels = detail.relationships ?? []
+
+        if (detail.mcp_meta?.connected !== false || rels.length > 0) {
+          setExpandedNodeIds((prev) => {
+            const next = new Set(prev)
+            next.add(node.id)
+            return next
+          })
+        }
+        setRelationCounts((prev) => {
+          const next = new Map(prev)
+          next.set(node.id, rels.length)
+          return next
+        })
+
+        if (rels.length > 0) {
+          const latestParent = nodesRef.current.find((n) => n.id === node.id) ?? node
+          mergeAndCommitRelationships(latestParent, rels, 10)
+          setFitViewTrigger((v) => v + 1)
+        }
+      } catch {
+        // DetailPanel surfaces any fetch error directly
+      } finally {
+        setExpandingNodeIds((prev) => {
+          const next = new Set(prev)
+          next.delete(node.id)
+          return next
+        })
+      }
+    },
+    [expandedNodeIds, expandingNodeIds, mergeAndCommitRelationships]
+  )
+
+  const handleSelectRelation = useCallback(
+    (sourceNode: Node, rel: LawRelationship) => {
+      const latestSource = nodesRef.current.find((n) => n.id === sourceNode.id) ?? sourceNode
+      const targetIds = mergeAndCommitRelationships(latestSource, [rel], 1)
+      const targetId = targetIds[0]
+      if (targetId) {
+        // Ensure target jenis isn't hidden by active filters
+        const targetNode = nodesRef.current.find((n) => n.id === targetId)
+        if (targetNode && targetNode.type === 'regulationNode') {
+          const td = targetNode.data as unknown as RegulationNodeData
+          setHiddenJenis((prev) => {
+            if (!prev.has(td.jenis)) return prev
+            const next = new Set(prev)
+            next.delete(td.jenis)
+            return next
+          })
+          if (onlyActive && !isAktif(td.status)) {
+            setOnlyActive(false)
+          }
+        }
+        setSelectedNodeId(targetId)
+        setFocusNodeId(targetId)
+        setFocusTrigger((v) => v + 1)
+      }
+    },
+    [mergeAndCommitRelationships, onlyActive]
+  )
+
+  const handleLayoutChange = useCallback((mode: LayoutMode) => {
+    setLayoutMode(mode)
+    setNodes((prev) => {
+      const next = applyLayoutMode(prev, mode, radialPositionsRef.current)
+      nodesRef.current = next
+      return next
     })
-    const withChildSelected = childNodes.map((n) =>
-      n.id === selectedNode?.id ? { ...n, data: { ...n.data, isSelected: true } } : n
-    )
-    return [...base, ...withChildSelected]
-  }, [nodes, childNodes, expandedNodeId, expandingNodeId, selectedNode])
+    setFitViewTrigger((v) => v + 1)
+  }, [])
 
-  const allEdges = useMemo(() => [...edges, ...childEdges], [edges, childEdges])
+  const handleResetBranches = useCallback(() => {
+    const { nodes: baseNodes, edges: baseEdges } = baseGraphRef.current
+    const positioned = applyLayoutMode(baseNodes, layoutModeRef.current, radialPositionsRef.current)
+    nodesRef.current = positioned
+    edgesRef.current = baseEdges
+    setNodes(positioned)
+    setEdges(baseEdges)
+    setExpandedNodeIds(new Set())
+    setExpandingNodeIds(new Set())
+    setRelationCounts(new Map())
+    setSelectedNodeId((prev) => (positioned.some((n) => n.id === prev) ? prev : null))
+    setFitViewTrigger((v) => v + 1)
+  }, [])
+
+  const handleNodesChange = useCallback<OnNodesChange>((changes) => {
+    setNodes((prev) => {
+      const next = applyNodeChanges(changes, prev)
+      if (layoutModeRef.current === 'radial') {
+        for (const ch of changes) {
+          if (ch.type === 'position' && ch.position) {
+            radialPositionsRef.current.set(ch.id, { ...ch.position })
+          }
+        }
+      }
+      nodesRef.current = next
+      return next
+    })
+  }, [])
+
+  const toggleJenisFilter = useCallback((jenis: JenisPeraturan) => {
+    setHiddenJenis((prev) => {
+      const next = new Set(prev)
+      if (next.has(jenis)) next.delete(jenis)
+      else next.add(jenis)
+      return next
+    })
+  }, [])
 
   const handleReset = useCallback(() => {
     setNodes([])
     setEdges([])
+    baseGraphRef.current = { nodes: [], edges: [] }
+    radialPositionsRef.current = new Map()
     setResultCount(null)
-    setSelectedNode(null)
+    setSelectedNodeId(null)
     setCurrentQuery('')
     setError(null)
-    collapseExpansion()
-  }, [collapseExpansion])
+    setExpandedNodeIds(new Set())
+    setExpandingNodeIds(new Set())
+    setRelationCounts(new Map())
+    setHiddenJenis(new Set())
+    setOnlyActive(false)
+    setFocusNodeId(null)
+  }, [])
 
+  // Available jenis counts in the current graph (for interactive legend/filter pills)
+  const jenisCounts = useMemo(() => {
+    const counts = new Map<JenisPeraturan, number>()
+    for (const n of nodes) {
+      if (n.type !== 'regulationNode') continue
+      const d = n.data as unknown as RegulationNodeData
+      counts.set(d.jenis, (counts.get(d.jenis) ?? 0) + 1)
+    }
+    return counts
+  }, [nodes])
+
+  const presentJenis = useMemo(
+    () => HIERARCHY_ORDER.filter((j) => (jenisCounts.get(j) ?? 0) > 0),
+    [jenisCounts]
+  )
+
+  // Apply visibility filters & live node state flags
+  const { visibleNodes, visibleEdges, regCount, relationEdgeCount } = useMemo(() => {
+    const visibleIdSet = new Set<string>()
+    const vNodes: Node[] = []
+    let rCount = 0
+
+    for (const n of nodes) {
+      if (n.type === 'topicNode') {
+        visibleIdSet.add(n.id)
+        vNodes.push({
+          ...n,
+          data: { ...n.data, layoutMode },
+        })
+        continue
+      }
+
+      const d = n.data as unknown as RegulationNodeData
+      if (hiddenJenis.has(d.jenis)) continue
+      if (onlyActive && !isAktif(d.status)) continue
+
+      visibleIdSet.add(n.id)
+      rCount++
+      vNodes.push({
+        ...n,
+        data: {
+          ...d,
+          layoutMode,
+          isExpanded: expandedNodeIds.has(n.id),
+          isExpanding: expandingNodeIds.has(n.id),
+          isSelected: n.id === selectedNodeId,
+          relationCount: relationCounts.get(n.id),
+        },
+      })
+    }
+
+    let relEdgeCount = 0
+    const vEdges = edges.filter((e) => {
+      if (!visibleIdSet.has(e.source) || !visibleIdSet.has(e.target)) return false
+      if ((e.data as { isRelationEdge?: boolean } | undefined)?.isRelationEdge) {
+        relEdgeCount++
+      }
+      return true
+    })
+
+    return {
+      visibleNodes: vNodes,
+      visibleEdges: vEdges,
+      regCount: rCount,
+      relationEdgeCount: relEdgeCount,
+    }
+  }, [
+    nodes,
+    edges,
+    layoutMode,
+    hiddenJenis,
+    onlyActive,
+    expandedNodeIds,
+    expandingNodeIds,
+    selectedNodeId,
+    relationCounts,
+  ])
+
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [nodes, selectedNodeId]
+  )
+
+  const hasExpandedBranches = nodes.length > baseGraphRef.current.nodes.length || expandedNodeIds.size > 0
   const isEmpty = nodes.length === 0 && !isLoading && !error && resultCount === null
 
   // --- STATE 1: Empty / Landing View ---
@@ -169,7 +415,7 @@ export default function Home() {
               Peraturan Graph
             </h1>
             <p className="text-pretty" style={{ fontSize: '0.875rem', lineHeight: '1.65', color: 'var(--muted)' }}>
-              Cari topik hukum dan temukan keterkaitan antar peraturan perundang-undangan Indonesia secara interaktif.
+              Cari topik hukum dan eksplorasi knowledge graph keterkaitan antar peraturan perundang-undangan Indonesia secara interaktif.
             </p>
           </div>
 
@@ -185,7 +431,7 @@ export default function Home() {
       {/* Floating Header */}
       <header
         className="absolute top-3 left-3 right-3 z-30 h-14 rounded-xl flex items-center justify-between px-4 animate-fade-slide-up"
-        style={{ background: 'rgba(17,17,16,0.8)', backdropFilter: 'blur(12px)', border: '1px solid var(--border)' }}
+        style={{ background: 'rgba(17,17,16,0.84)', backdropFilter: 'blur(12px)', border: '1px solid var(--border)' }}
       >
         {/* Back action */}
         <div
@@ -207,15 +453,133 @@ export default function Home() {
           <SearchBar onSearch={handleSearch} isLoading={isLoading} initialValue={currentQuery} />
         </div>
 
-        {/* Results count */}
-        <div className="shrink-0">
+        {/* Live graph counters */}
+        <div className="shrink-0 flex items-center gap-2">
           {resultCount !== null && !isLoading && (
             <span className="tabular-nums text-xs" style={{ color: 'var(--muted)' }}>
-              {resultCount} pasal
+              {regCount} regulasi{relationEdgeCount > 0 ? ` · ${relationEdgeCount} relasi` : ''}
             </span>
           )}
         </div>
       </header>
+
+      {/* Floating Layout Switcher + Interactive Filter/Legend Toolbar */}
+      {nodes.length > 0 && !isLoading && (
+        <div
+          className="absolute top-[76px] left-3 z-20 flex flex-wrap items-center gap-1.5 px-2 py-1.5 rounded-xl animate-fade-slide-up"
+          style={{
+            background: 'rgba(22,21,20,0.88)',
+            backdropFilter: 'blur(12px)',
+            border: '1px solid var(--border)',
+            maxWidth: selectedNode ? 'calc(100vw - 386px)' : 'calc(100vw - 24px)',
+          }}
+        >
+          {/* Layout switcher */}
+          <div
+            className="flex items-center rounded-lg p-0.5"
+            style={{ background: '#111110', border: '1px solid #242220' }}
+          >
+            <button
+              onClick={() => handleLayoutChange('radial')}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors"
+              style={{
+                background: layoutMode === 'radial' ? '#272624' : 'transparent',
+                color: layoutMode === 'radial' ? '#e8e5df' : '#7a7773',
+                border: 'none',
+              }}
+              title="Tata letak Radial (eksplorasi bebas)"
+            >
+              <Network size={12} />
+              <span>Radial</span>
+            </button>
+            <button
+              onClick={() => handleLayoutChange('hierarchy')}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors"
+              style={{
+                background: layoutMode === 'hierarchy' ? '#272624' : 'transparent',
+                color: layoutMode === 'hierarchy' ? '#e8e5df' : '#7a7773',
+                border: 'none',
+              }}
+              title="Tata Urutan Perundang-undangan (UU → PP → Perpres → Permen → Perda)"
+            >
+              <GitFork size={12} />
+              <span>Hierarki PUU</span>
+            </button>
+          </div>
+
+          {/* Divider */}
+          <div style={{ width: '1px', height: '18px', background: '#272624', margin: '0 2px' }} />
+
+          {/* Interactive Jenis Legend / Filter pills */}
+          {presentJenis.map((jenis) => {
+            const active = !hiddenJenis.has(jenis)
+            const color = JENIS_ACCENT[jenis]
+            const count = jenisCounts.get(jenis) ?? 0
+            return (
+              <button
+                key={jenis}
+                onClick={() => toggleJenisFilter(jenis)}
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] cursor-pointer transition-opacity"
+                style={{
+                  background: active ? '#1f1e1c' : 'transparent',
+                  border: `1px solid ${active ? '#32302d' : '#22211f'}`,
+                  color: active ? '#d4d0ca' : '#5a5753',
+                  opacity: active ? 1 : 0.55,
+                }}
+                title={`${active ? 'Sembunyikan' : 'Tampilkan'} ${HIERARCHY_LABELS[jenis]}`}
+              >
+                <span
+                  style={{
+                    width: '6px',
+                    height: '6px',
+                    borderRadius: '50%',
+                    background: color,
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{HIERARCHY_LABELS[jenis]}</span>
+                <span className="tabular-nums" style={{ fontSize: '10px', color: '#6b6865' }}>
+                  {count}
+                </span>
+              </button>
+            )
+          })}
+
+          {/* Only Active status toggle */}
+          <button
+            onClick={() => setOnlyActive((v) => !v)}
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] cursor-pointer transition-colors"
+            style={{
+              background: onlyActive ? 'rgba(74,222,128,0.12)' : 'transparent',
+              border: `1px solid ${onlyActive ? 'rgba(74,222,128,0.35)' : '#272624'}`,
+              color: onlyActive ? '#4ade80' : '#7a7773',
+            }}
+            title="Hanya tampilkan peraturan yang masih berlaku"
+          >
+            <ShieldCheck size={12} />
+            <span>Hanya Berlaku</span>
+          </button>
+
+          {/* Reset expanded branches */}
+          {hasExpandedBranches && (
+            <button
+              onClick={handleResetBranches}
+              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] cursor-pointer transition-colors"
+              style={{
+                background: 'transparent',
+                border: '1px solid #272624',
+                color: '#9b9894',
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#e8e5df'; e.currentTarget.style.borderColor = '#3a3835' }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = '#9b9894'; e.currentTarget.style.borderColor = '#272624' }}
+              title="Tutup semua cabang relasi yang sudah diekspansi"
+            >
+              <RotateCcw size={11} />
+              <span>Reset Cabang</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Canvas Body */}
       <main className="flex-1 w-full h-full relative overflow-hidden z-0">
@@ -268,17 +632,56 @@ export default function Home() {
         {nodes.length > 0 && (
           <div className="w-full h-full">
             <RegulationGraph
-              nodes={allNodes}
-              edges={allEdges}
+              nodes={visibleNodes}
+              edges={visibleEdges}
+              layoutMode={layoutMode}
               onNodeClick={handleNodeClick}
+              onNodesChange={handleNodesChange}
               fitViewTrigger={fitViewTrigger}
+              focusNodeId={focusNodeId}
+              focusTrigger={focusTrigger}
             />
+          </div>
+        )}
+
+        {/* Bottom Compact Relationship Legend */}
+        {nodes.length > 0 && !isLoading && (
+          <div
+            className="hidden md:flex absolute bottom-3 left-1/2 -translate-x-1/2 z-20 items-center gap-3.5 px-3.5 py-1.5 rounded-full text-[11px]"
+            style={{
+              background: 'rgba(22,21,20,0.86)',
+              backdropFilter: 'blur(10px)',
+              border: '1px solid var(--border)',
+              color: '#8a8681',
+            }}
+          >
+            {REL_LEGEND.map((item) => (
+              <span key={item.key} className="flex items-center gap-1.5">
+                <span
+                  style={{
+                    width: '12px',
+                    height: '2px',
+                    borderRadius: '2px',
+                    background: item.color,
+                    display: 'inline-block',
+                  }}
+                />
+                <span>{item.label}</span>
+              </span>
+            ))}
+            <span style={{ color: '#4a4845' }}>·</span>
+            <span style={{ color: '#6b6865' }}>Klik node untuk ekspansi relasi</span>
           </div>
         )}
 
         {/* Floating Detail panel Overlay */}
         {selectedNode && (
-          <DetailPanel node={selectedNode} onClose={() => setSelectedNode(null)} onSearch={handleSearch} />
+          <DetailPanel
+            node={selectedNode}
+            onClose={() => setSelectedNodeId(null)}
+            onSearch={handleSearch}
+            onSelectRelation={handleSelectRelation}
+          />
         )}
       </main>
     </div>

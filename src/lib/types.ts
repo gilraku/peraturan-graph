@@ -57,24 +57,38 @@ export interface Article {
   sort_order: number
 }
 
+export interface LawRelationship {
+  type: string
+  type_en?: string
+  direction?: 'outgoing' | 'incoming'
+  related_work: {
+    frbr_uri: string
+    title: string
+    number: string
+    year: number
+    status: string
+    type?: string
+    url?: string
+  }
+}
+
 export interface LawDetail {
   work?: WorkInfo
   articles?: Article[]
-  relationships?: Array<{
-    type: string
-    type_en?: string
-    related_work: {
-      frbr_uri: string
-      title: string
-      number: string
-      year: number
-      status: string
-    }
-  }>
+  summary?: string
+  relationships?: LawRelationship[]
   detail_access?: {
     level: string
     articles_included: boolean
     access_via: string
+  }
+  mcp_meta?: {
+    connected: boolean
+    context_tool?: string
+    article_tool?: string
+    relationship_count: number
+    article_count: number
+    error?: string
   }
   // Flat metadata fallback
   url?: string
@@ -110,13 +124,26 @@ export function frbrUriToPath(frbr_uri: string): string {
   return frbr_uri.startsWith('/') ? frbr_uri.slice(1) : frbr_uri
 }
 
+function formatSinglePasalLabel(raw: string): string {
+  const clean = raw.trim()
+  if (!clean) return ''
+  if (/^pasal\s+/i.test(clean)) return clean
+  // Bare pasal numbers like "1", "36", "24A" → "Pasal 1", "Pasal 36"
+  if (/^\d+[a-zA-Z]*$/.test(clean)) return `Pasal ${clean}`
+  return clean
+}
+
 // Normalize `matching_pasals` (legacy string OR Discovery API v1 `{ pasal, url }[]`) into safe display text + links
 export function normalizeMatchingPasals(
   raw: SearchResultItem['matching_pasals'],
   bestPassage?: MatchingPasal | null
 ): { label: string; links: MatchingPasal[] } {
   if (typeof raw === 'string') {
-    return { label: raw.trim(), links: bestPassage ? [bestPassage] : [] }
+    const trimmed = raw.trim()
+    const links = bestPassage
+      ? [{ pasal: formatSinglePasalLabel(bestPassage.pasal), url: bestPassage.url }]
+      : []
+    return { label: trimmed, links }
   }
 
   const rawItems: Array<string | MatchingPasal> = Array.isArray(raw)
@@ -132,20 +159,20 @@ export function normalizeMatchingPasals(
   const pushEntry = (entry: string | MatchingPasal | null | undefined) => {
     if (!entry) return
     if (typeof entry === 'string') {
-      const text = entry.trim()
-      if (text && !seen.has(text)) {
-        seen.add(text)
-        labels.push(text)
+      const formatted = formatSinglePasalLabel(entry)
+      if (formatted && !seen.has(formatted)) {
+        seen.add(formatted)
+        labels.push(formatted)
       }
       return
     }
     if (typeof entry === 'object' && typeof entry.pasal === 'string') {
-      const text = entry.pasal.trim()
-      if (!text || seen.has(text)) return
-      seen.add(text)
-      labels.push(text)
+      const formatted = formatSinglePasalLabel(entry.pasal)
+      if (!formatted || seen.has(formatted)) return
+      seen.add(formatted)
+      labels.push(formatted)
       if (typeof entry.url === 'string' && entry.url) {
-        links.push({ pasal: text, url: entry.url })
+        links.push({ pasal: formatted, url: entry.url })
       }
     }
   }
@@ -159,7 +186,7 @@ export function normalizeMatchingPasals(
     return { label: '', links }
   }
 
-  // Format ["Pasal 24", "Pasal 27"] → "Pasal 24, 27" for compact card display
+  // Format ["Pasal 1", "Pasal 36"] → "Pasal 1, 36" for compact card display
   const allStartWithPasal = labels.every((l) => /^pasal\s+/i.test(l))
   const label = allStartWithPasal
     ? `Pasal ${labels.map((l) => l.replace(/^pasal\s+/i, '')).join(', ')}`
@@ -167,6 +194,8 @@ export function normalizeMatchingPasals(
 
   return { label, links }
 }
+
+export type LayoutMode = 'radial' | 'hierarchy'
 
 // React Flow node data
 export interface RegulationNodeData extends Record<string, unknown> {
@@ -181,6 +210,9 @@ export interface RegulationNodeData extends Record<string, unknown> {
   frbrUri: string
   url?: string
   workId: number
+  depth?: number
+  relationCount?: number
+  layoutMode?: LayoutMode
   isExpanded?: boolean
   isExpanding?: boolean
   isSelected?: boolean
@@ -190,4 +222,5 @@ export interface RegulationNodeData extends Record<string, unknown> {
 
 export interface TopicNodeData extends Record<string, unknown> {
   label: string
+  layoutMode?: LayoutMode
 }
