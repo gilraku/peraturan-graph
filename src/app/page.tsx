@@ -108,6 +108,8 @@ export default function Home() {
       return
     }
 
+    if (!data.frbrUri) return
+
     // New node → collapse previous, expand this one
     collapseExpansion()
     setExpandedNodeId(node.id)

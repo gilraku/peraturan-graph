@@ -1,6 +1,6 @@
 import type { Node, Edge } from '@xyflow/react'
 import type { SearchResultItem, LawDetail, RegulationNodeData, TopicNodeData, JenisPeraturan } from './types'
-import { normalizeJenis } from './types'
+import { normalizeJenis, normalizeMatchingPasals } from './types'
 
 function jenisFromFrbrUri(uri: string): JenisPeraturan {
   // /akn/id/act/{type}/{year}/{number} — index 4 is the type segment
@@ -35,22 +35,45 @@ export function buildGraph(results: SearchResultItem[], query: string) {
     const angle = angleStep * i - Math.PI / 2
     const x = Math.cos(angle) * radius
     const y = Math.sin(angle) * radius
-    const nodeId = `work-${item.work_id}`
+    const work = item.work
+    const workId = typeof item.work_id === 'number'
+      ? item.work_id
+      : typeof work?.id === 'number'
+        ? work.id
+        : i
+    const rawId = item.work_id ?? work?.id ?? item.id ?? i
+    const nodeId = `work-${rawId}`
+
+    const title = work?.title ?? item.title ?? 'Tanpa judul'
+    const typeRaw = work?.type ?? item.type ?? 'Lainnya'
+    const year = work?.year ?? item.year ?? 0
+    const status = work?.status ?? item.status ?? 'berlaku'
+    const url = item.url ?? work?.url
+    const frbrUri =
+      work?.frbr_uri ??
+      item.frbr_uri ??
+      (typeof url === 'string' && url.includes('/akn/') ? url.slice(url.indexOf('/akn/')) : '')
+    const { label: pasalMatch, links: pasalLinks } = normalizeMatchingPasals(
+      item.matching_pasals,
+      item.best_passage
+    )
 
     nodes.push({
       id: nodeId,
       type: 'regulationNode',
       position: { x, y },
       data: {
-        label: item.work.title,
-        jenis: normalizeJenis(item.work.type),
-        jenisRaw: item.work.type,
-        tahun: item.work.year,
-        status: item.work.status,
-        pasalMatch: item.matching_pasals,
-        snippet: item.snippet,
-        frbrUri: item.work.frbr_uri,
-        workId: item.work_id,
+        label: title,
+        jenis: normalizeJenis(typeRaw),
+        jenisRaw: typeRaw,
+        tahun: year,
+        status,
+        pasalMatch,
+        pasalLinks,
+        snippet: typeof item.snippet === 'string' ? item.snippet : '',
+        frbrUri,
+        url,
+        workId,
       } satisfies RegulationNodeData,
     })
 

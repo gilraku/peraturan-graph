@@ -105,13 +105,15 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
 
   const aktif = isAktif(data.status)
   const accent = jenisAccent[data.jenis] ?? jenisAccent.Lainnya
-  const pasal1Url = `https://pasal.id${data.frbrUri}`
+  const pasal1Url = data.url || detail?.url || detail?.work?.url || (data.frbrUri ? `https://pasal.id${data.frbrUri}` : 'https://pasal.id')
+  const sourceUrl = detail?.work?.source_url ?? detail?.source_url
 
-  const matchingNumbers = data.pasalMatch
-    ? data.pasalMatch.replace(/Pasal\s*/gi, '').split(',').map((s) => s.trim())
+  const pasalMatchText = typeof data.pasalMatch === 'string' ? data.pasalMatch : ''
+  const matchingNumbers = pasalMatchText
+    ? pasalMatchText.replace(/Pasal\s*/gi, '').split(',').map((s) => s.trim()).filter(Boolean)
     : []
 
-  const relevantArticles = detail?.articles.filter(
+  const relevantArticles = detail?.articles?.filter(
     (a) => a.type === 'pasal' && matchingNumbers.includes(a.number) && a.content
   ) ?? []
 
@@ -176,10 +178,10 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
               {data.status}
             </span>
           </div>
-          {data.pasalMatch && (
-            <div style={{ ...S.metaRow, ...S.divider }}>
-              <span style={{ color: '#6b6865' }}>Pasal relevan</span>
-              <span style={{ fontSize: '11px', color: '#c8c5bf' }}>{data.pasalMatch}</span>
+          {pasalMatchText && (
+            <div style={{ ...S.metaRow, ...S.divider, gap: '12px' }}>
+              <span style={{ color: '#6b6865', flexShrink: 0 }}>Pasal relevan</span>
+              <span style={{ fontSize: '11px', color: '#c8c5bf', textAlign: 'right' }}>{pasalMatchText}</span>
             </div>
           )}
         </div>
@@ -248,9 +250,40 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
           </div>
         )}
 
-        {detail && relevantArticles.length === 0 && !loadingDetail && data.pasalMatch && (
+        {relevantArticles.length === 0 && !loadingDetail && data.pasalLinks && data.pasalLinks.length > 0 && (
+          <div>
+            <p style={S.sectionLabel}>Tautan pasal relevan</p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {data.pasalLinks.map((item) => (
+                <a
+                  key={item.url}
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '5px 9px',
+                    borderRadius: '6px',
+                    background: '#161514',
+                    border: '1px solid #272624',
+                    color: '#c8c5bf',
+                    fontSize: '11px',
+                    textDecoration: 'none',
+                  }}
+                >
+                  <span>{item.pasal}</span>
+                  <ExternalLink size={10} style={{ color: '#6b6865' }} />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {detail && relevantArticles.length === 0 && (!data.pasalLinks || data.pasalLinks.length === 0) && !loadingDetail && pasalMatchText && (
           <p style={{ fontSize: '12px', color: '#6b6865', fontStyle: 'italic' }}>
-            Isi pasal {data.pasalMatch} tidak tersedia.
+            Isi pasal {pasalMatchText} tidak tersedia via REST API.
           </p>
         )}
 
@@ -329,9 +362,9 @@ export default function DetailPanel({ node, onClose, onSearch }: Props) {
           <ExternalLink size={13} />
           Buka di pasal.id
         </a>
-        {detail?.work.source_url && (
+        {sourceUrl && (
           <a
-            href={detail.work.source_url}
+            href={sourceUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="active:scale-[0.96] transition-[color,transform] duration-150 cursor-pointer"

@@ -129,13 +129,21 @@ export default function RegulationNode({ data }: { data: RegulationNodeData }) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: '8px',
         borderTop: '1px solid #242220',
         paddingTop: '7px',
       }}>
-        <span style={{ fontSize: '10px', color: '#6b6865' }}>
-          {data.pasalMatch ?? ''}
+        <span style={{
+          fontSize: '10px',
+          color: '#6b6865',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          minWidth: 0,
+        }}>
+          {typeof data.pasalMatch === 'string' ? data.pasalMatch : ''}
         </span>
-        <span style={{ fontSize: '10px', fontWeight: 500, color: aktif ? '#4ade80' : '#f87171' }}>
+        <span style={{ fontSize: '10px', fontWeight: 500, flexShrink: 0, color: aktif ? '#4ade80' : '#f87171' }}>
           {aktif ? 'Aktif' : data.status}
         </span>
       </div>
